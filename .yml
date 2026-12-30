@@ -1,0 +1,84 @@
+name: Conversational RAG CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install CPU-only PyTorch
+        # Avoids pulling large CUDA wheels needed only on GPUs when installing sentence-transformers
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install ruff pytest
+
+      - name: Check Python syntax
+        run: |
+          python -m compileall -q -x '[/\\](\.git|\.venv|venv|__pycache__)' .
+
+      - name: Lint for syntax errors and undefined names
+        run: ruff check --select E9,F63,F7,F82 .
+
+      - name: Verify app imports
+        run: |
+          python - <<'EOF'
+          import streamlit
+          from dotenv import load_dotenv
+          from langchain_classic.chains import (
+              create_history_aware_retriever,
+              create_retrieval_chain,
+          )
+          from langchain_classic.chains.combine_documents import (
+              create_stuff_documents_chain,
+          )
+          from langchain_chroma import Chroma
+          from langchain_community.chat_message_histories import ChatMessageHistory
+          from langchain_community.document_loaders import PyPDFLoader
+          from langchain_core.chat_history import BaseChatMessageHistory
+          from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+          from langchain_core.runnables.history import RunnableWithMessageHistory
+          from langchain_groq import ChatGroq
+          from langchain_huggingface import HuggingFaceEmbeddings
+          from langchain_text_splitters import RecursiveCharacterTextSplitter
+          import chromadb
+          import pypdf
+          import sentence_transformers
+
+          print("All core imports succeeded.")
+          EOF
+
+      - name: Run tests (if present)
+        run: |
+          if [ -d "tests" ] && [ -n "$(ls -A tests 2>/dev/null)" ]; then
+            pytest -v
+          else
+            echo "No tests/ directory found; skipping pytest."
+          fi
